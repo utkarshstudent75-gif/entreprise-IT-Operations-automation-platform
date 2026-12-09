@@ -6,9 +6,9 @@
 
 EITOAP is a self-service IT operations platform for common help-desk tasks, including password resets with one-time passcodes (OTPs), tickets, software requests, notifications, and audit records.
 
-The browser application uses React and TypeScript. A FastAPI backend provides the API, PostgreSQL stores application data, and Redis supports caching and rate limiting. The project also demonstrate[...]
+The browser application uses React and TypeScript. A FastAPI backend provides the API, PostgreSQL stores application data, and Redis supports caching and rate limiting. The project also demonstrate
 
-> **Deployment model:** AKS runs two application workloads: one frontend and one modular backend. Features such as authentication, password resets, tickets, and workflows are backend modules, not [...]
+> **Deployment model:** AKS runs two application workloads: one frontend and one modular backend. Features such as authentication, password resets, tickets, and workflows are backend modules
 
 ## Technology stack
 
