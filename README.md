@@ -1,16 +1,52 @@
-# Enterprise IT Operations Automation Platform
+# Enterprise IT Operations Automation Platform (EITOAP)
 
-<p align="center">
-  <img src="https://github.com/user-attachments/assets/fd3a98fa-a0e3-4bc5-a468-998e77dc39dc" alt="Gemini-generated EITOAP workflow" width="100%">
-</p>
+![Platform](https://img.shields.io/badge/Platform-IT%20Operations-4455aa?style=flat-square)
+![Frontend](https://img.shields.io/badge/Frontend-React%20%2B%20TypeScript-149eca?style=flat-square&logo=react&logoColor=white)
+![API](https://img.shields.io/badge/API-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
+![Cloud](https://img.shields.io/badge/Cloud-Azure-0078D4?style=flat-square&logo=microsoftazure&logoColor=white)
+![Containers](https://img.shields.io/badge/Containers-Docker-2496ED?style=flat-square&logo=docker&logoColor=white)
+![GitOps](https://img.shields.io/badge/GitOps-Argo%20CD-EF7B4D?style=flat-square)
 
-EITOAP is a self-service IT operations platform for common help-desk tasks, including password resets with one-time passcodes (OTPs), tickets, software requests, notifications, and audit records.
+A self-service IT operations portal for password resets, support tickets, software requests, notifications, and audit records. It combines a React and TypeScript frontend with a FastAPI backend, and includes local Docker Compose and Azure AKS deployment paths.
 
-The browser application uses React and TypeScript. A FastAPI backend provides the API, PostgreSQL stores application data, and Redis supports caching and rate limiting. The project also demonstrate
+## Architecture
 
-> **Deployment model:** AKS runs two application workloads: one frontend and one modular backend. Features such as authentication, password resets, tickets, and workflows are backend modules
+![EITOAP Azure and DevOps architecture](https://github.com/user-attachments/assets/87708ba4-8a15-4711-b502-7a298d200f3e)
 
-## Technology stack
+A scalable vector version is available at [docs/architecture/eitoap-architecture.svg](./docs/architecture/eitoap-architecture.svg).
+
+## How services connect
+
+### Local development
+
+Docker Compose runs the frontend, API gateway, five backend service containers, PostgreSQL, Redis, and PgAdmin.
+
+1. The browser opens the Vite frontend on port `5173`.
+2. The frontend proxies API requests to the API gateway on port `8000`.
+3. The gateway routes requests to Auth (`8001`), Tickets (`8002`), Workflow (`8003`), Notifications (`8004`), and Audit (`8005`).
+4. Backend services use PostgreSQL for application records; the gateway and authentication flow also use Redis for caching and rate limits.
+5. PgAdmin on port `5050` connects to the same PostgreSQL container.
+
+### Azure runtime
+
+AKS uses two application workloads: one frontend workload and one modular FastAPI backend workload. The backend modules run in the same container in this deployment.
+
+- **Incoming traffic:** Browser → optional Azure Traffic Manager → NGINX Ingress on AKS. The ingress sends `/api` requests to `backend-service:8000` and other paths to `frontend-service:80`.
+- **Application data:** Backend → Azure Database for PostgreSQL.
+- **Cache and rate limiting:** Backend → Azure Cache for Redis over TLS.
+- **Secrets:** The Helm chart creates the `backend-secrets` Kubernetes Secret from its configured values. Review the security note in the Azure deployment section before deploying.
+- **Monitoring:** Prometheus scrapes backend and Kubernetes metrics; Grafana reads those metrics to render dashboards.
+- **AI Ops Assistant:** The separate read-only assistant connects to Azure Functions and Microsoft Foundry. See the [assistant guide](./docs/ops-assistant.md).
+
+### Delivery flow
+
+1. A change is pushed to GitHub.
+2. GitHub Actions runs backend, frontend, security, Helm, and Terraform checks, then builds both application images.
+3. On a push to `master`, Actions authenticates to Azure with OIDC and publishes the images to ACR with `latest` and commit-SHA tags.
+4. The workflow writes the new image SHAs to `deploy/helm/values/dev.yaml` and pushes a GitOps commit.
+5. Argo CD watches Git and reconciles the Helm releases into AKS. CI updates the desired state in Git; Argo CD applies it to the cluster.
+
+## Technology
 
 | Area | Technologies |
 | --- | --- |
@@ -18,37 +54,312 @@ The browser application uses React and TypeScript. A FastAPI backend provides th
 | Backend | Python 3.12, FastAPI, Pydantic, Uvicorn |
 | Data | PostgreSQL, SQLAlchemy, Alembic, Redis |
 | Containers | Docker, Docker Compose |
-| Cloud and infrastructure | Microsoft Azure, Terraform, Azure Kubernetes Service (AKS), Kubernetes, Helm |
-| Delivery | GitHub Actions, Azure Container Registry (ACR), Argo CD |
+| Cloud and infrastructure | Microsoft Azure, Terraform, AKS, Kubernetes, Helm |
+| Delivery | GitHub Actions, ACR, Argo CD |
 | Monitoring | Prometheus, Grafana, Azure Monitor / Log Analytics |
 
-## How it works
+## Run locally with Docker Compose
 
-1. A user sends requests through the React frontend to the FastAPI backend.
-2. The backend uses PostgreSQL for application data and Redis for caching and rate limiting.
-3. GitHub Actions tests the code and builds the frontend and backend images.
-4. On pushes to `master`, CI publishes commit-tagged images to ACR and updates the image tags in Git.
-5. Argo CD reconciles the Git-declared Helm releases into AKS. CI updates Git; it does not deploy directly to the cluster.
-6. Prometheus collects application and Kubernetes metrics, which Grafana displays in dashboards.
+### Requirements
 
-![EITOAP Azure, application, CI/CD, GitOps, and monitoring architecture](./docs/architecture/eitoap-architecture.svg)
+- Git
+- Docker Desktop with Docker Compose
+- At least 4 GB of memory available to Docker
+
+### 1. Clone and configure
+
+```powershell
+git clone https://github.com/utkarshstudent75-gif/entreprise-IT-Operations-automation-platform.git
+Set-Location entreprise-IT-Operations-automation-platform
+Copy-Item backend/.env.example backend/.env
+```
+
+Edit `backend/.env` for Compose:
+
+- Set `NOTIFICATION_PROVIDER=console`.
+- Set the database and Redis URLs to use the Compose service names `postgres` and `redis`.
+- Remove example Entra ID and SMS values unless those integrations are configured.
+
+### 2. Start services and migrate the database
+
+```powershell
+docker compose up -d
+docker compose ps
+docker compose exec api-gateway alembic upgrade head
+```
+
+### 3. Open the application
+
+| Service | Address |
+| --- | --- |
+| Web app | <http://localhost:5173> |
+| API documentation | <http://localhost:8000/docs> |
+| PgAdmin | <http://localhost:5050> |
+
+View logs with `docker compose logs -f`. Stop the services with `docker compose down`. To also delete local database data, use `docker compose down --volumes`.
+
+## Deploy the platform to Azure
+
+This walkthrough covers the development environment from a fresh checkout. It provisions Azure infrastructure, builds and publishes the application images, and deploys them to AKS through Argo CD.
+
+> **Before deploying:** The public repository's `deploy/helm/values/dev.yaml` contains credential-like database and cache values. Treat them as exposed, rotate the corresponding credentials, and replace the values before deployment. The Helm chart renders configured secret values into a Kubernetes Secret; do not apply the committed credentials or reuse them. The development Terraform configuration also currently allows RDP from `*`; restrict it before provisioning.
+
+Azure resources (AKS, databases, Redis, load balancers, and monitoring storage) can incur charges. Check your subscription quota and expected costs before starting.
+
+### 1. Prepare the repository and tools
+
+Install Azure CLI (`az`), Terraform, `kubectl`, Helm, Docker, Git, and `jq`. The bootstrap process supports Bash on Linux, macOS, or WSL; Windows users can run `bootstrap/bootstrap.ps1` from PowerShell. GitHub CLI (`gh`) is optional but lets the bootstrap helper configure GitHub Actions automatically.
+
+For a fork:
+
+- Keep the `master` branch, or update the workflow triggers and OIDC branch settings consistently.
+- Set `EITOAP_GITHUB_REPOSITORY` in `bootstrap/.env` to your `owner/repository`.
+- Update the source repository URL in `deploy/argocd/root-app.yaml` and the child Argo CD Applications.
+- Choose a DNS name you control and update the ingress host in `deploy/helm/values/dev.yaml`.
+
+### 2. Configure bootstrap
+
+From the repository root, copy the example:
+
+```bash
+cp bootstrap/.env.example bootstrap/.env
+```
+
+Edit `bootstrap/.env` and set the project prefix, environment, Azure region, GitHub repository, and OIDC branch. For example:
+
+```dotenv
+EITOAP_PROJECT_NAME="eitoap"
+EITOAP_ENVIRONMENT="dev"
+EITOAP_LOCATION="eastus"
+EITOAP_GITHUB_REPOSITORY="YOUR-OWNER/entreprise-IT-Operations-automation-platform"
+EITOAP_GITHUB_BRANCHES="master"
+```
+
+Before applying infrastructure, restrict `allowed_inbound_rdp_ips` in `infrastructure/terraform/environments/dev/main.tf` to your trusted public IP range.
+
+### 3. Provision Azure infrastructure
+
+Sign in and check that the intended subscription is active:
+
+```bash
+az login
+az account show --query "{name:name, subscription:id, tenant:tenantId}" -o table
+```
+
+If you have multiple subscriptions, select the correct one with `az account set --subscription <subscription-id>`. Then run bootstrap:
+
+```bash
+# Optional: sign in to GitHub CLI so bootstrap can configure repository settings.
+gh auth login
+bash bootstrap/bootstrap.sh
+```
+
+On Windows PowerShell, use:
+
+```powershell
+.\bootstrap\bootstrap.ps1
+```
+
+The helper checks prerequisites, selects the Azure subscription, creates remote Terraform state storage, configures an Azure identity and GitHub OIDC trust, runs Terraform initialization/validation/plan, and asks before applying the plan. Review the selected subscription and plan before confirming.
+
+After provisioning, keep `bootstrap/.bootstrap-output.json` and any generated `bootstrap/github-secrets.txt` private. Do not commit or share these files.
+
+### 4. Configure GitHub Actions
+
+If you did not let the bootstrap helper configure the repository, open **GitHub → Settings → Secrets and variables → Actions**.
+
+Add these **repository secrets** from the bootstrap output:
+
+| Secret | Used for |
+| --- | --- |
+| `AZURE_CLIENT_ID` | OIDC identity used by `azure/login` |
+| `AZURE_TENANT_ID` | Azure tenant |
+| `AZURE_SUBSCRIPTION_ID` | Azure subscription |
+
+Add these **repository variables** for the ACR created in your subscription:
+
+| Variable | Example |
+| --- | --- |
+| `ACR_NAME` | `myregistry` |
+| `ACR_LOGIN_SERVER` | `myregistry.azurecr.io` |
+
+The workflow reads ACR values from **variables**, even if bootstrap exported them as secrets. The workflow has development defaults; set both variables to your own registry when using a fork.
+
+The pipeline's GitOps job writes updated image tags to the repository. Make sure the workflow token is allowed to write repository contents and that branch protection allows the automated commit. Pull requests and feature branches run checks; only a push to `master` publishes images to ACR and updates the dev image tags.
+
+### 5. Run the build and publish workflow
+
+Push a commit to `master` to start `.github/workflows/ci.yml`:
+
+```bash
+git commit --allow-empty -m "chore: run Azure deployment pipeline"
+git push origin master
+```
+
+Use an empty commit when you only need to trigger the workflow. If you changed a specific deployment file, stage only that file; do not add `.env`, bootstrap output, or generated secret files.
+
+In **GitHub → Actions**, wait for the CI workflow to finish. It validates the applications and infrastructure, builds the frontend and backend images, publishes them to ACR, and updates `deploy/helm/values/dev.yaml` with the image SHAs. Argo CD will use those desired image tags.
+
+### 6. Connect kubectl to AKS
+
+Read `RESOURCE_GROUP` and `AKS_CLUSTER_NAME` from `bootstrap/.bootstrap-output.json`, then connect:
+
+```bash
+RESOURCE_GROUP=$(jq -r '.RESOURCE_GROUP' bootstrap/.bootstrap-output.json)
+AKS_CLUSTER_NAME=$(jq -r '.AKS_CLUSTER_NAME' bootstrap/.bootstrap-output.json)
+az aks get-credentials --resource-group "$RESOURCE_GROUP" --name "$AKS_CLUSTER_NAME" --overwrite-existing
+kubectl get nodes
+```
+
+You should see the AKS nodes in `Ready` state.
+
+### 7. Install NGINX Ingress and configure DNS
+
+Terraform creates the AKS environment but does not install the NGINX Ingress Controller. Install it:
+
+```bash
+helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+helm repo update
+helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+  --namespace ingress-nginx --create-namespace --wait
+kubectl get svc -n ingress-nginx
+```
+
+Copy the external IP from the ingress controller service. Create an **A record** for the hostname configured in `deploy/helm/values/dev.yaml` that points to this IP. If using a fork, set the hostname to a domain you control.
+
+### 8. Install TLS support
+
+The dev ingress requests a certificate from cert-manager using the `letsencrypt-prod` ClusterIssuer. Install cert-manager once in the cluster; see the [cert-manager Helm guide](https://cert-manager.io/docs/installation/helm/).
+
+```bash
+helm upgrade --install cert-manager oci://quay.io/jetstack/charts/cert-manager \
+  --version v1.21.3 --namespace cert-manager --create-namespace \
+  --set crds.enabled=true --wait
+```
+
+Create the ClusterIssuer, replacing the email with an address you monitor:
+
+```bash
+cat <<'EOF' | kubectl apply -f -
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    email: you@example.com
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-prod
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: nginx
+EOF
+```
+
+### 9. Install Argo CD and deploy the applications
+
+Install Argo CD and apply the repository's root Application:
+
+```bash
+kubectl create namespace argocd
+kubectl apply -n argocd \
+  -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
+kubectl rollout status deployment/argocd-server -n argocd --timeout=5m
+kubectl apply -f deploy/argocd/root-app.yaml -n argocd
+```
+
+The root Application discovers the child Applications for the backend, frontend, and shared services. Check their status:
+
+```bash
+kubectl get applications -n argocd
+kubectl get pods -A
+kubectl get ingress -A
+```
+
+Wait for the Applications to become `Synced` and `Healthy`. Check that the frontend ingress has an external IP and that cert-manager has created the TLS secret:
+
+```bash
+kubectl get svc -n ingress-nginx
+kubectl get certificate -A
+kubectl get secret eitoap-api-tls -n frontend
+```
+
+When those checks pass, open your configured HTTPS hostname.
+
+### 10. Install Prometheus and Grafana
+
+Monitoring is optional. Create a Grafana password Secret without placing the password in shell history, then install the chart:
+
+```bash
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+read -rsp "Grafana admin password: " GRAFANA_ADMIN_PASSWORD
+echo
+kubectl create secret generic grafana-admin -n monitoring \
+  --from-literal=admin-password="$GRAFANA_ADMIN_PASSWORD" \
+  --dry-run=client -o yaml | kubectl apply -f -
+unset GRAFANA_ADMIN_PASSWORD
+
+helm upgrade --install observability deploy/helm/observability \
+  --namespace monitoring --create-namespace --wait --timeout 10m
+kubectl get pods -n monitoring
+```
+
+In separate terminals, forward the dashboards to your computer:
+
+```bash
+kubectl port-forward -n monitoring svc/grafana 3000:80
+kubectl port-forward -n monitoring svc/prometheus 9090:9090
+```
+
+Open <http://localhost:3000> for Grafana and <http://localhost:9090> for Prometheus.
+
+### 11. Verify the deployment
+
+Run the project verification script:
+
+```bash
+bash bootstrap/verify.sh
+kubectl get applications -n argocd
+kubectl get pods -A
+kubectl get ingress -A
+```
+
+The script reports Azure resource, AKS connectivity, namespace, ingress, rollout, and application readiness checks. Resolve any failed check before treating the deployment as ready.
+
+### 12. Clean up Azure resources
+
+When you are finished, run the interactive cleanup helper:
+
+```bash
+bash bootstrap/cleanup.sh
+```
+
+It offers separate options for the development resources, Terraform state backend, Kubernetes workloads, or a full teardown. **A full teardown deletes the Azure resources and Terraform state.** Choose it only if you intend to remove the entire environment and its state history.
 
 ## Screenshots
 
-The repository includes selected screenshots from the project walkthrough. The original screenshot document also contains OTPs and account details; redact those values before sharing or publishing[...]
+### AI Ops Assistant
+
+The optional assistant is a read-only diagnostic tool for Azure inventory, health, metrics, and logs. The public demo should not receive secrets or sensitive data.
+
+![AI Ops Assistant public demo](./docs/screenshots/ops-assistant.png)
+
+See the [AI Ops Assistant guide](./docs/ops-assistant.md) for its separate setup.
 
 <details>
-<summary>View application, deployment, monitoring, and CI screenshots</summary>
+<summary>View application, Argo CD, monitoring, and CI screenshots</summary>
 
 ### Application
 
-![EITOAP frontend](./docs/screenshots/app-home.png)
+![EITOAP application](./docs/screenshots/app-home.png)
 
 ### Argo CD
 
 ![Argo CD applications](./docs/screenshots/argocd-applications.png)
 
-![Argo CD application sync status](./docs/screenshots/argocd-sync-status.png)
+![Argo CD sync status](./docs/screenshots/argocd-sync-status.png)
 
 ### Monitoring
 
@@ -66,603 +377,18 @@ The repository includes selected screenshots from the project walkthrough. The o
 
 </details>
 
-## Run locally with Docker Compose
-
-### Prerequisites
-
-- Git
-- Docker Desktop with Docker Compose (v3.9 or later)
-- At least 4GB of available RAM allocated to Docker
-
-### 1. Clone the repository
-
-```powershell
-git clone https://github.com/utkarshstudent75-gif/entreprise-IT-Operations-automation-platform.git
-Set-Location entreprise-IT-Operations-automation-platform
-```
-
-For your own deployment, fork the repository and clone your fork.
-
-### 2. Configure local settings
-
-```powershell
-Copy-Item backend/.env.example backend/.env
-```
-
-In `backend/.env`, set `NOTIFICATION_PROVIDER=console`, ensure database and cache services are configured to connect to their containerized instances (e.g., `DATABASE_URL=postgresql://postgres:postgres@postgres:5432/eitoap`, `REDIS_URL=redis://redis:6379`), and clear the example Entra ID/SMS placeholders unless you configured those integrations.
-
-### 3. Start all services with Docker Compose
-
-From the repository root, bring up all services (database, cache, backend services, and frontend):
-
-```powershell
-docker compose up -d
-```
-
-This command will:
-- Build the backend image from `backend/Dockerfile`
-- Build the frontend image from `frontend/Dockerfile` (dev stage)
-- Start PostgreSQL 17 at `localhost:5432` (user: `postgres`, password: `postgres`, database: `eitoap`)
-- Start Redis 7 at `localhost:6379` for caching and rate limiting
-- Start PgAdmin at `http://localhost:5050` for database management (admin@eitoap.local / adminpassword)
-- Start the API Gateway at `http://localhost:8000` and modular backend services on ports 8001–8005
-- Start the React frontend at `http://localhost:5173`
-
-### 4. Wait for services to initialize
-
-Check the status of running containers:
-
-```powershell
-docker compose ps
-```
-
-All services should show a status of "Up". If any container fails, check the logs:
-
-```powershell
-docker compose logs <service-name>
-```
-
-For example, to see backend logs:
-
-```powershell
-docker compose logs api-gateway
-```
-
-### 5. Run database migrations
-
-Once the API Gateway is ready, run database migrations in a separate terminal:
-
-```powershell
-docker compose exec api-gateway alembic upgrade head
-```
-
-### 6. Access the application
-
-- **Frontend:** Open <http://localhost:5173> in your browser
-- **API Documentation:** Visit <http://localhost:8000/docs> for interactive Swagger documentation
-- **Database Management:** Access PgAdmin at <http://localhost:5050>
-- **Backend Microservices:**
-  - Auth Service: <http://localhost:8001/docs>
-  - Ticket Service: <http://localhost:8002/docs>
-  - Workflow Service: <http://localhost:8003/docs>
-  - Notification Service: <http://localhost:8004/docs>
-  - Audit Service: <http://localhost:8005/docs>
-
-### 7. View service logs
-
-To stream logs from all services:
-
-```powershell
-docker compose logs -f
-```
-
-To follow logs from a specific service:
-
-```powershell
-docker compose logs -f frontend
-docker compose logs -f api-gateway
-docker compose logs -f postgres
-```
-
-### 8. Stop and clean up
-
-To stop all services:
-
-```powershell
-docker compose stop
-```
-
-To stop and remove all containers:
-
-```powershell
-docker compose down
-```
-
-To also delete all stored data (irreversible):
-
-```powershell
-docker compose down --volumes
-```
-
-### Troubleshooting Docker Compose
-
-| Issue | Solution |
-| --- | --- |
-| Port already in use | Change the port mapping in `docker-compose.yml` (e.g., `"8001:8001"` → `"8011:8001"`) and restart |
-| Container crashes on startup | Check logs with `docker compose logs <service-name>` |
-| Database connection errors | Ensure PostgreSQL is running and healthy: `docker compose logs postgres` |
-| Frontend not connecting to API | Verify the `VITE_PROXY_TARGET` environment variable in `docker-compose.yml` matches the API Gateway URL |
-| Out of memory | Increase Docker Desktop memory allocation and restart Docker |
-
----
-
-## Run locally (manual setup)
-
-### Prerequisites
-
-- Git
-- Python 3.12
-- Node.js and npm
-
-### 1. Clone the repository
-
-```powershell
-git clone https://github.com/utkarshstudent75-gif/entreprise-IT-Operations-automation-platform.git
-Set-Location entreprise-IT-Operations-automation-platform
-```
-
-For your own deployment, fork the repository and clone your fork.
-
-### 2. Configure local settings
-
-```powershell
-Copy-Item backend/.env.example backend/.env
-```
-
-In `backend/.env`, set `NOTIFICATION_PROVIDER=console`, keep PostgreSQL and Redis on `localhost`, and clear the example Entra ID/SMS placeholders unless you configured those integrations. These lo[...]
-
-### 3. Start PostgreSQL and Redis
-
-From the repository root:
-
-```powershell
-docker compose up -d postgres redis
-```
-
-### 4. Start the API
-
-From the repository root:
-
-```powershell
-Set-Location backend
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\alembic.exe upgrade head
-.\.venv\Scripts\uvicorn.exe app.main:app --reload --host 0.0.0.0 --port 8000
-```
-
-Keep this terminal open. The API is at <http://localhost:8000> and its interactive docs are at <http://localhost:8000/docs>.
-
-### 5. Start the frontend
-
-In a second terminal, from the repository root:
-
-```powershell
-Set-Location frontend
-npm ci
-npm run dev -- --host 0.0.0.0
-```
-
-Open <http://localhost:5173>. Vite proxies API requests to `http://localhost:8000`.
-
-To stop the database and cache containers, run `docker compose down` from the repository root. To also delete their stored data, run `docker compose down --volumes`; this is irreversible.
-
-## Build the Docker images
-
-Each image is built from its own Dockerfile and build context. Run these commands from the repository root with Docker running:
-
-| Component | Dockerfile | Build context | Local image |
-| --- | --- | --- | --- |
-| Backend | [`backend/Dockerfile`](./backend/Dockerfile) | `backend/` | `eitoap-backend:local` |
-| Frontend | [`frontend/Dockerfile`](./frontend/Dockerfile) | `frontend/` | `eitoap-frontend:local` |
-
-```powershell
-docker build -f backend/Dockerfile -t eitoap-backend:local ./backend
-docker build -f frontend/Dockerfile --target production -t eitoap-frontend:local ./frontend
-docker image ls eitoap-backend
-docker image ls eitoap-frontend
-```
-
-These images are stored in your local Docker image store. The frontend build selects the Dockerfile's `production` stage, which serves the built app with unprivileged NGINX. To push your images t[...]
-
-```powershell
-az login
-$acrName = "<your-acr-name>"
-$acrLoginServer = "<your-acr-name>.azurecr.io"
-az acr login --name $acrName
-
-docker tag eitoap-backend:local "$acrLoginServer/backend:v1"
-docker tag eitoap-frontend:local "$acrLoginServer/frontend:v1"
-docker push "$acrLoginServer/backend:v1"
-docker push "$acrLoginServer/frontend:v1"
-```
-
-## Deploy to Azure
-
-The Azure development deployment uses Terraform for infrastructure, GitHub Actions to publish images, and Argo CD to deploy them. Azure resources can incur charges. Use a non-production subscript[...]
-
-### 1. Prepare your fork and tools
-
-Install Azure CLI, Terraform, `kubectl`, Helm, Docker, Git, and `jq`. The recommended bootstrap shell is Bash on Linux, macOS, or WSL; `gh` (GitHub CLI) is optional for automating GitHub configur[...]
-
-Fork this repository. The current workflow and Argo CD manifests use the `master` branch. Keep that branch, or consistently update the branch in the workflow, GitOps settings, and manifests under[...]
-
-### 2. Review Azure security and cost
-
-The current development Terraform configuration creates a Windows validation VM with a public IP and allows RDP from `*`. **Before provisioning**, change `allowed_inbound_rdp_ips` in `infrastruct[...]
-
-AKS nodes, the VM, databases, Redis, load balancers, and monitoring storage can incur charges. Check your regional quota and expected cost before applying.
-
-### 3. Configure and run bootstrap
-
-From the repository root, copy the bootstrap example and edit the project, region, environment, GitHub repository, and OIDC branch settings:
-
-```bash
-cp bootstrap/.env.example bootstrap/.env
-```
-
-Sign in to Azure and, if you want the script to configure GitHub automatically, GitHub CLI:
-
-```bash
-az login
-gh auth login
-bash bootstrap/bootstrap.sh
-```
-
-Review the selected subscription and Terraform plan carefully before confirming the apply. Bootstrap creates the remote Terraform state, configures an Azure identity for GitHub OIDC, and provisio[...]
-
-Keep `bootstrap/.bootstrap-output.json` safe until teardown. It contains sensitive deployment metadata used by the cleanup helper; do not commit or share it. If you are using Windows without Bash[...]
-
-### 4. Configure GitHub Actions
-
-In **GitHub → Settings → Secrets and variables → Actions**, configure:
-
-**Repository secrets**
-
-- `AZURE_CLIENT_ID`
-- `AZURE_TENANT_ID`
-- `AZURE_SUBSCRIPTION_ID`
-
-**Repository variables**
-
-- `ACR_NAME` — ACR registry name, without `.azurecr.io`
-- `ACR_LOGIN_SERVER` — ACR login server, such as `myregistry.azurecr.io`
-
-The bootstrap helper writes available values as **secrets**; the workflow reads `ACR_NAME` and `ACR_LOGIN_SERVER` as **variables**, so add or verify those two variables separately. Allow GitHub A[...]
-
-Push a change to `master` to run CI and publish images. Pull requests and feature branches run checks but do not publish images. The `master` workflow publishes both images with the commit SHA an[...]
-
-### 5. Install ingress and Argo CD
-
-After bootstrap completes, install the NGINX ingress controller (not installed by Terraform):
-
-```bash
-helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
-helm repo update
-helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
-  --namespace ingress-nginx --create-namespace --wait
-```
-
-After the first CI run publishes the images, install Argo CD and apply the root Application:
-
-```bash
-kubectl create namespace argocd
-kubectl apply -n argocd \
-  -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
-kubectl rollout status deployment/argocd-server -n argocd --timeout=5m
-kubectl apply -f deploy/argocd/root-app.yaml -n argocd
-kubectl get applications -n argocd
-kubectl get ingress -n frontend
-kubectl get svc -n ingress-nginx
-```
-
-Wait for the Argo CD Applications to become `Synced` and `Healthy`. Use the ingress address shown by Kubernetes to reach the frontend. The ingress uses an Azure LoadBalancer (which can incur char[...]
-
-### 6. Install monitoring (optional)
-
-Create the Grafana password Secret and install the observability chart:
-
-```bash
-kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
-read -rsp "Grafana admin password: " GRAFANA_ADMIN_PASSWORD
-echo
-kubectl create secret generic grafana-admin -n monitoring \
-  --from-literal=admin-password="$GRAFANA_ADMIN_PASSWORD" \
-  --dry-run=client -o yaml | kubectl apply -f -
-unset GRAFANA_ADMIN_PASSWORD
-
-helm upgrade --install observability deploy/helm/observability \
-  --namespace monitoring --create-namespace --wait --timeout 10m
-kubectl get pods -n monitoring
-```
-
-Port-forward Grafana and Prometheus from separate terminals with `kubectl port-forward -n monitoring svc/grafana 3000:80` and `kubectl port-forward -n monitoring svc/prometheus 9090:9090`. Open <[...]
-
-### 7. Verify and clean up
-
-Run `bash bootstrap/verify.sh` to check Azure resources, Kubernetes connectivity, workload rollouts, and application readiness. Check Argo CD with `kubectl get applications -n argocd`.
-
-When you are finished, run `bash bootstrap/cleanup.sh` and choose the full-environment teardown only if you intend to delete the Azure resources **and Terraform state**. Review and remove project[...]
-
 ## Repository layout
 
 ```text
-backend/                  FastAPI app, tests, migrations, Dockerfile
-frontend/                 React app, Dockerfile
+backend/                  FastAPI app, migrations, and tests
+frontend/                 React app
+ops-assistant-ui/         AI Ops Assistant public demo UI
 deploy/helm/              Frontend, backend, common, and monitoring charts
 deploy/argocd/            Argo CD applications
 infrastructure/terraform/ Azure infrastructure
 bootstrap/                Provisioning, verification, and cleanup scripts
-docs/architecture/        Architecture diagram
-docs/screenshots/         Selected project screenshots
+docs/architecture/        Architecture diagrams
+docs/screenshots/         Project screenshots
 ```
 
-See the [observability guide](./docs/phase-4-observability.md) for monitoring details. This project is licensed under the [MIT License](./LICENSE).
-
----
-
-## AI Ops Assistant Setup
-<img width="891" height="412" alt="image" src="https://github.com/user-attachments/assets/363c32b0-e96b-4a80-ab70-6d0e7a4d5e63" />
-
-
-The AI Ops Assistant is a read-only diagnostic tool that uses Azure AI Foundry and Azure Functions to provide natural language access to Azure resource inventory, health, metrics, and logs.
-
-### Architecture
-
-```
-┌─────────────────┐     ┌──────────────────┐     ┌─────────────────┐
-│  Streamlit UI   │────▶│  Backend API     │────▶│  Azure Services │
-│  (Port 8501)    │     │  (Port 8000)     │     │  (Azure APIs)   │
-└─────────────────┘     └──────────────────┘     └─────────────────┘
-                              │
-                              ▼
-                    ┌──────────────────┐
-                    │  Function App    │
-                    │  (Port 8000)     │
-                    └──────────────────┘
-                              │
-                              ▼
-                    ┌──────────────────┐
-                    │  Azure Foundry   │
-                    │  (gpt-4.1-nano)  │
-                    └──────────────────┘
-```
-
-### Prerequisites
-
-- Azure CLI (`az`) installed and logged in (`az login`)
-- `jq` and `curl` installed
-- Azure subscription with permissions to create resources
-- Azure AI Foundry access (AI Services account)
-- GitHub repository with Actions enabled
-
-### Required Azure Permissions
-
-The setup requires the following permissions on the subscription:
-
-| Role | Scope | Purpose |
-|------|-------|---------|
-| `Reader` | Subscription | Read resource inventory |
-| `Monitoring Reader` | Subscription | Read resource health and metrics |
-| `Log Analytics Reader` | Subscription | Query Log Analytics workspaces |
-| `Key Vault Secrets User` | Key Vault | Read Function App key and Foundry config |
-| `Cognitive Services User` | AI Services | Deploy models and create agents |
-
-### Quick Setup (Automated)
-
-Run the automated setup script:
-
-```bash
-# Clone and navigate to the repository
-git clone https://github.com/utkarshstudent75-gif/entreprise-IT-Operations-automation-platform.git
-cd entreprise-IT-Operations-automation-platform
-
-# Make script executable and run
-chmod +x scripts/setup-ai-ops-assistant.sh
-./scripts/setup-ai-ops-assistant.sh
-```
-
-The script will:
-1. Create AI Services account (if not exists)
-2. Deploy the gpt-4.1-nano model
-3. Create Foundry project and agent with tools
-4. Create and configure Function App
-5. Deploy Function App code
-6. Configure Key Vault secrets
-7. Set up RBAC permissions
-8. Verify the deployment
-
-### Manual Setup (Step by Step)
-
-If you prefer to run each step manually:
-
-#### 1. Create AI Services Account
-
-```bash
-az cognitiveservices account create \
-    --name eitoap-ops-foundry-2026 \
-    --resource-group enterprise-it-operations-platform-dev-rg \
-    --location eastus \
-    --kind AIServices \
-    --sku S0
-```
-
-#### 2. Deploy Model
-
-```bash
-az cognitiveservices account deployment create \
-    --name eitoap-ops-foundry-2026 \
-    --resource-group enterprise-it-operations-platform-dev-rg \
-    --deployment-name gpt-4.1-nano \
-    --model-name gpt-4.1-nano \
-    --model-version "2025-04-14" \
-    --model-format OpenAI \
-    --sku-capacity 50 \
-    --sku-name "GlobalStandard"
-```
-
-#### 3. Create Foundry Project and Agent
-
-```bash
-# Get access token
-TOKEN=$(az account get-access-token --scope "https://ai.azure.com/.default" --query accessToken -o tsv)
-
-# Create project
-curl -sS -X PUT "https://eitoap-ops-foundry-2026.services.ai.azure.com/api/projects/eitoap-ops-assistant?api-version=v1" \
-    -H "Authorization: Bearer $TOKEN" \
-    -H "Content-Type: application/json" \
-    -d '{"displayName": "eitoap-ops-assistant", "description": "AIOps Assistant Project"}'
-
-# Create agent with tools (see scripts/setup-ai-ops-assistant.sh for full JSON)
-```
-
-#### 4. Create and Deploy Function App
-
-```bash
-# Create storage account
-az storage account create \
-    --name eitoapops304012209sa \
-    --resource-group enterprise-it-operations-platform-dev-rg \
-    --location eastus \
-    --sku Standard_LRS \
-    --kind StorageV2
-
-# Create Function App
-az functionapp create \
-    --name eitoap-ops-30401-2209 \
-    --resource-group enterprise-it-operations-platform-dev-rg \
-    --storage-account eitoapops304012209sa \
-    --consumption-plan-location eastus \
-    --runtime python \
-    --runtime-version 3.11 \
-    --functions-version 4 \
-    --os-type Linux
-
-# Deploy code
-cd backend
-func azure functionapp publish eitoap-ops-30401-2209 --python
-```
-
-#### 5. Configure Key Vault and RBAC
-
-```bash
-# Store Function App key in Key Vault
-FUNCTION_KEY=$(az functionapp keys list --name eitoap-ops-30401-2209 --resource-group enterprise-it-operations-platform-dev-rg --query "functionKeys.default" -o tsv)
-
-az keyvault secret set --vault-name enterprise-it-operations --name ops-assistant-functions-key --value "$FUNCTION_KEY"
-az keyvault secret set --vault-name enterprise-it-operations --name foundry-project-endpoint --value "https://eitoap-ops-foundry-2026.services.ai.azure.com/api/projects/eitoap-ops-assistant"
-az keyvault secret set --vault-name enterprise-it-operations --name foundry-agent-name --value "eitoap-ops-assistant"
-
-# Assign RBAC roles
-CLIENT_ID=$(az functionapp identity show --name eitoap-ops-30401-2209 --resource-group enterprise-it-operations-platform-dev-rg --query "userAssignedIdentities[].clientId" -o tsv)
-
-for ROLE in "Reader" "Monitoring Reader" "Log Analytics Reader"; do
-    az role assignment create --assignee "$CLIENT_ID" --role "$ROLE" --scope "/subscriptions/<SUBSCRIPTION_ID>"
-done
-
-az role assignment create --assignee "$CLIENT_ID" --role "Key Vault Secrets User" --scope "/subscriptions/<SUBSCRIPTION_ID>/resourceGroups/enterprise-it-operations-platform-dev-rg/providers/Microsoft.KeyVault/vaults/enterprise-it-operations"
-```
-
-#### 6. Configure Function App Settings
-
-```bash
-az functionapp config appsettings set \
-    --name eitoap-ops-30401-2209 \
-    --resource-group enterprise-it-operations-platform-dev-rg \
-    --settings \
-        OPS_AZURE_SUBSCRIPTION_ID=<SUBSCRIPTION_ID> \
-        OPS_ASSISTANT_FUNCTIONS_BASE_URL=https://eitoap-ops-30401-2209.azurewebsites.net/api \
-        OPS_ASSISTANT_FUNCTIONS_KEY=<FUNCTION_KEY> \
-        FOUNDRY_PROJECT_ENDPOINT=https://eitoap-ops-foundry-2026.services.ai.azure.com/api/projects/eitoap-ops-assistant \
-        FOUNDRY_AGENT_NAME=eitoap-ops-assistant \
-        KEYVAULT_NAME=enterprise-it-operations
-```
-
-### Verification
-
-Test the Function App directly:
-
-```bash
-FUNCTION_KEY=$(az functionapp keys list --name eitoap-ops-30401-2209 --resource-group enterprise-it-operations-platform-dev-rg --query "functionKeys.default" -o tsv)
-
-curl -X POST "https://eitoap-ops-30401-2209.azurewebsites.net/api/tools/inventory" \
-    -H "x-functions-key: $FUNCTION_KEY" \
-    -H "Content-Type: application/json" \
-    -d '{}'
-```
-
-Test the agent via backend API:
-
-```bash
-curl -X POST https://ops-api.itproject.in/api/v1/ops-assistant/chat \
-    -H "Content-Type: application/json" \
-    -d '{"messages": [{"role": "user", "content": "Summarize resources across my subscription"}]}'
-```
-
-### Available Tools
-
-The agent has access to these read-only tools:
-
-| Tool | Description |
-|------|-------------|
-| `get_azure_resource_inventory` | List Azure resources in the subscription |
-| `get_azure_resource_health` | Get Azure Resource Health status |
-| `get_azure_resource_metrics` | Query Azure Monitor metrics for a resource |
-| `get_subscription_log_workspaces` | Discover Log Analytics workspaces |
-| `query_azure_resource_logs` | Query Log Analytics (AzureActivity, AzureDiagnostics, ContainerLogV2, KubeEvents) |
-
-### Example Queries
-
-- "Summarize resources across my subscription"
-- "Check resource health for all resources"
-- "Get CPU metrics for the AKS cluster for the last hour"
-- "Query logs for errors in the last hour"
-- "Check recent AKS events and container logs"
-- "Investigate an incident and explain the likely root cause"
-
-
-
-### Troubleshooting
-
-| Issue | Solution |
-|-------|----------|
-| "Microsoft Foundry returned an empty response" | Increase `max_output_tokens` in `ops_assistant_service.py` or check model deployment |
-| "Azure Functions tool is temporarily unavailable" | Check Function App is running and key is correct in Key Vault |
-| "Azure Monitor is temporarily unavailable" | Check Azure Monitor service health or retry |
-| "Rate limit exceeded" | Increase model deployment capacity or wait |
-| Function App cold start | Move to Premium plan or enable alwaysOn |
-
-### Cleanup
-
-To remove all AI Ops Assistant resources:
-
-```bash
-# Delete Function App
-az functionapp delete --name eitoap-ops-30401-2209 --resource-group enterprise-it-operations-platform-dev-rg
-
-# Delete AI Services account
-az cognitiveservices account delete --name eitoap-ops-foundry-2026 --resource-group enterprise-it-operations-platform-dev-rg
-
-# Delete Key Vault secrets
-az keyvault secret delete --vault-name enterprise-it-operations --name ops-assistant-functions-key
-az keyvault secret delete --vault-name enterprise-it-operations --name foundry-project-endpoint
-az keyvault secret delete --vault-name enterprise-it-operations --name foundry-agent-name
-
-# Remove role assignments
-az role assignment delete --assignee <CLIENT_ID> --role Reader --scope /subscriptions/<SUBSCRIPTION_ID>
-# ... repeat for other roles
-```
-
----
-
-This project is licensed under the [MIT License](./LICENSE).
+See the [bootstrap guide](./bootstrap/README.md), [observability guide](./docs/phase-4-observability.md), and [MIT License](./LICENSE).
