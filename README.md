@@ -192,10 +192,11 @@ The pipeline's GitOps job writes updated image tags to the repository. Make sure
 Push a commit to `master` to start `.github/workflows/ci.yml`:
 
 ```bash
-git add .
-git commit -m "chore: configure Azure deployment"
+git commit --allow-empty -m "chore: run Azure deployment pipeline"
 git push origin master
 ```
+
+Use an empty commit when you only need to trigger the workflow. If you changed a specific deployment file, stage only that file; do not add `.env`, bootstrap output, or generated secret files.
 
 In **GitHub → Actions**, wait for the CI workflow to finish. It validates the applications and infrastructure, builds the frontend and backend images, publishes them to ACR, and updates `deploy/helm/values/dev.yaml` with the image SHAs. Argo CD will use those desired image tags.
 
