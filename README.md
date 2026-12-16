@@ -1,4 +1,4 @@
-
+# Enterprise IT Operations Automation Platform (EITOAP)
 
 ![Platform](https://img.shields.io/badge/Platform-IT%20Operations-4455aa?style=flat-square)
 ![Frontend](https://img.shields.io/badge/Frontend-React%20%2B%20TypeScript-149eca?style=flat-square&logo=react&logoColor=white)
@@ -7,31 +7,44 @@
 ![Containers](https://img.shields.io/badge/Containers-Docker-2496ED?style=flat-square&logo=docker&logoColor=white)
 ![GitOps](https://img.shields.io/badge/GitOps-Argo%20CD-EF7B4D?style=flat-square)
 
-A self-service IT operations portal for password resets, support tickets, software requests, notifications, and audit records. It combines a React and TypeScript frontend with a modular FastAPI backend, and includes local Docker Compose and Azure AKS deployment paths.
+A self-service IT operations portal for password resets, support tickets, software requests, notifications, and audit records. It combines a React and TypeScript frontend with a FastAPI backend, and includes local Docker Compose and Azure AKS deployment paths.
 
 ## Architecture
 
-![EITOAP architecture: application, Azure AKS, CI/CD, GitOps, and monitoring]
-<img width="2752" height="1536" alt="660055260-fd3a98fa-a0e3-4bc5-a468-998e77dc39dc" src="https://github.com/user-attachments/assets/87708ba4-8a15-4711-b502-7a298d200f3e" /># Enterprise IT Operations Automation Platform (EITOAP)
+![EITOAP Azure and DevOps architecture](https://github.com/user-attachments/assets/87708ba4-8a15-4711-b502-7a298d200f3e)
 
+A scalable vector version is available at [docs/architecture/eitoap-architecture.svg](./docs/architecture/eitoap-architecture.svg).
 
-## How it works
+## How services connect
 
-1. A user submits an IT request through the React web app.
-2. The FastAPI backend handles the request. PostgreSQL stores application data; Redis supports caching and rate limiting.
-3. GitHub Actions runs checks and builds the frontend and backend container images.
-4. On a push to `master`, the workflow publishes the images to Azure Container Registry (ACR) and updates the image tags declared in Git.
-5. Argo CD watches Git and reconciles the Helm releases into Azure Kubernetes Service (AKS). CI updates Git; Argo CD deploys to the cluster.
-6. Prometheus collects application and Kubernetes metrics, which Grafana displays.
+### Local development
 
-In AKS, the application runs as two workloads: one frontend and one modular backend.
+Docker Compose runs the frontend, API gateway, five backend service containers, PostgreSQL, Redis, and PgAdmin.
 
-## Features
+1. The browser opens the Vite frontend on port `5173`.
+2. The frontend proxies API requests to the API gateway on port `8000`.
+3. The gateway routes requests to Auth (`8001`), Tickets (`8002`), Workflow (`8003`), Notifications (`8004`), and Audit (`8005`).
+4. Backend services use PostgreSQL for application records; the gateway and authentication flow also use Redis for caching and rate limits.
+5. PgAdmin on port `5050` connects to the same PostgreSQL container.
 
-- Self-service password resets with one-time passcodes
-- Support tickets and software requests
-- Notifications and audit records
-- Optional read-only AI Ops Assistant for Azure inventory, health, metrics, and logs
+### Azure runtime
+
+AKS uses two application workloads: one frontend workload and one modular FastAPI backend workload. The backend modules run in the same container in this deployment.
+
+- **Incoming traffic:** Browser → optional Azure Traffic Manager → NGINX Ingress on AKS. The ingress sends `/api` requests to `backend-service:8000` and other paths to `frontend-service:80`.
+- **Application data:** Backend → Azure Database for PostgreSQL.
+- **Cache and rate limiting:** Backend → Azure Cache for Redis over TLS.
+- **Secrets:** The Helm chart creates the `backend-secrets` Kubernetes Secret from its configured values. Review the security note in the Azure deployment section before deploying.
+- **Monitoring:** Prometheus scrapes backend and Kubernetes metrics; Grafana reads those metrics to render dashboards.
+- **AI Ops Assistant:** The separate read-only assistant connects to Azure Functions and Microsoft Foundry. See the [assistant guide](./docs/ops-assistant.md).
+
+### Delivery flow
+
+1. A change is pushed to GitHub.
+2. GitHub Actions runs backend, frontend, security, Helm, and Terraform checks, then builds both application images.
+3. On a push to `master`, Actions authenticates to Azure with OIDC and publishes the images to ACR with `latest` and commit-SHA tags.
+4. The workflow writes the new image SHAs to `deploy/helm/values/dev.yaml` and pushes a GitOps commit.
+5. Argo CD watches Git and reconciles the Helm releases into AKS. CI updates the desired state in Git; Argo CD applies it to the cluster.
 
 ## Technology
 
@@ -64,10 +77,10 @@ Copy-Item backend/.env.example backend/.env
 Edit `backend/.env` for Compose:
 
 - Set `NOTIFICATION_PROVIDER=console`.
-- Configure the database and Redis URLs to use the Compose service names `postgres` and `redis`.
-- Remove the example Entra ID and SMS values unless those integrations are configured.
+- Set the database and Redis URLs to use the Compose service names `postgres` and `redis`.
+- Remove example Entra ID and SMS values unless those integrations are configured.
 
-### 2. Start the services and run migrations
+### 2. Start services and migrate the database
 
 ```powershell
 docker compose up -d
@@ -83,77 +96,170 @@ docker compose exec api-gateway alembic upgrade head
 | API documentation | <http://localhost:8000/docs> |
 | PgAdmin | <http://localhost:5050> |
 
-See service logs with `docker compose logs -f`. Stop the services with `docker compose down`. To also delete local database data, use `docker compose down --volumes`.
+View logs with `docker compose logs -f`. Stop the services with `docker compose down`. To also delete local database data, use `docker compose down --volumes`.
 
-## Deploy to Azure
+## Deploy the platform to Azure
 
-This guide describes the development deployment. Azure resources can incur charges; check quotas and expected costs before provisioning.
+This walkthrough covers the development environment from a fresh checkout. It provisions Azure infrastructure, builds and publishes the application images, and deploys them to AKS through Argo CD.
 
-### 1. Prepare your fork and tools
+> **Before deploying:** The public repository's `deploy/helm/values/dev.yaml` contains credential-like database and cache values. Treat them as exposed, rotate the corresponding credentials, and replace the values before deployment. The Helm chart renders configured secret values into a Kubernetes Secret; do not apply the committed credentials or reuse them. The development Terraform configuration also currently allows RDP from `*`; restrict it before provisioning.
 
-Install Azure CLI, Terraform, `kubectl`, Helm, Docker, Git, and `jq`. The bootstrap script is intended to run in Bash on Linux, macOS, or WSL; GitHub CLI (`gh`) is optional.
+Azure resources (AKS, databases, Redis, load balancers, and monitoring storage) can incur charges. Check your subscription quota and expected costs before starting.
 
-The workflow, OIDC configuration, and Argo CD manifests use the `master` branch. Keep that branch or update the related configuration consistently. If deploying a fork, update the Git repository URL in the Argo CD applications to point to your fork.
+### 1. Prepare the repository and tools
 
-### 2. Review Azure security and cost
+Install Azure CLI (`az`), Terraform, `kubectl`, Helm, Docker, Git, and `jq`. The bootstrap process supports Bash on Linux, macOS, or WSL; Windows users can run `bootstrap/bootstrap.ps1` from PowerShell. GitHub CLI (`gh`) is optional but lets the bootstrap helper configure GitHub Actions automatically.
 
-The development Terraform configuration creates a Windows validation VM with a public IP. Its RDP allowlist currently permits `*`. Before provisioning, restrict `allowed_inbound_rdp_ips` in `infrastructure/terraform/environments/dev/main.tf` to the IP ranges you trust.
+For a fork:
 
-AKS nodes, the VM, databases, Redis, load balancers, and monitoring storage can incur charges. Check your regional quota and expected cost before applying Terraform.
+- Keep the `master` branch, or update the workflow triggers and OIDC branch settings consistently.
+- Set `EITOAP_GITHUB_REPOSITORY` in `bootstrap/.env` to your `owner/repository`.
+- Update the source repository URL in `deploy/argocd/root-app.yaml` and the child Argo CD Applications.
+- Choose a DNS name you control and update the ingress host in `deploy/helm/values/dev.yaml`.
 
-### 3. Configure and run bootstrap
+### 2. Configure bootstrap
 
-Copy the bootstrap example and edit the project name, region, environment, GitHub repository, and OIDC branch settings:
+From the repository root, copy the example:
 
 ```bash
 cp bootstrap/.env.example bootstrap/.env
 ```
 
-Sign in to Azure. Sign in to GitHub CLI if you want the helper to configure GitHub Actions settings:
+Edit `bootstrap/.env` and set the project prefix, environment, Azure region, GitHub repository, and OIDC branch. For example:
+
+```dotenv
+EITOAP_PROJECT_NAME="eitoap"
+EITOAP_ENVIRONMENT="dev"
+EITOAP_LOCATION="eastus"
+EITOAP_GITHUB_REPOSITORY="YOUR-OWNER/entreprise-IT-Operations-automation-platform"
+EITOAP_GITHUB_BRANCHES="master"
+```
+
+Before applying infrastructure, restrict `allowed_inbound_rdp_ips` in `infrastructure/terraform/environments/dev/main.tf` to your trusted public IP range.
+
+### 3. Provision Azure infrastructure
+
+Sign in and check that the intended subscription is active:
 
 ```bash
 az login
+az account show --query "{name:name, subscription:id, tenant:tenantId}" -o table
+```
+
+If you have multiple subscriptions, select the correct one with `az account set --subscription <subscription-id>`. Then run bootstrap:
+
+```bash
+# Optional: sign in to GitHub CLI so bootstrap can configure repository settings.
 gh auth login
 bash bootstrap/bootstrap.sh
 ```
 
-Review the selected subscription and Terraform plan before confirming the apply. Bootstrap creates the remote Terraform state, configures an Azure identity for GitHub OIDC, and provisions the development resources.
+On Windows PowerShell, use:
 
-Keep `bootstrap/.bootstrap-output.json` private until teardown. It contains deployment metadata used by the cleanup helper; do not commit or share it.
+```powershell
+.\bootstrap\bootstrap.ps1
+```
+
+The helper checks prerequisites, selects the Azure subscription, creates remote Terraform state storage, configures an Azure identity and GitHub OIDC trust, runs Terraform initialization/validation/plan, and asks before applying the plan. Review the selected subscription and plan before confirming.
+
+After provisioning, keep `bootstrap/.bootstrap-output.json` and any generated `bootstrap/github-secrets.txt` private. Do not commit or share these files.
 
 ### 4. Configure GitHub Actions
 
-In **GitHub → Settings → Secrets and variables → Actions**, add these repository **secrets** using the values from bootstrap:
+If you did not let the bootstrap helper configure the repository, open **GitHub → Settings → Secrets and variables → Actions**.
 
-| Secret | Purpose |
+Add these **repository secrets** from the bootstrap output:
+
+| Secret | Used for |
 | --- | --- |
-| `AZURE_CLIENT_ID` | Azure identity used by GitHub OIDC |
+| `AZURE_CLIENT_ID` | OIDC identity used by `azure/login` |
 | `AZURE_TENANT_ID` | Azure tenant |
 | `AZURE_SUBSCRIPTION_ID` | Azure subscription |
 
-Add these repository **variables** for your registry:
+Add these **repository variables** for the ACR created in your subscription:
 
-| Variable | Value |
+| Variable | Example |
 | --- | --- |
-| `ACR_NAME` | ACR name without `.azurecr.io` |
-| `ACR_LOGIN_SERVER` | ACR login server, such as `myregistry.azurecr.io` |
+| `ACR_NAME` | `myregistry` |
+| `ACR_LOGIN_SERVER` | `myregistry.azurecr.io` |
 
-The workflow reads ACR settings from **variables**. If the bootstrap helper created them as secrets, add the two variables as well. The workflow has development defaults, so override them with your registry values when deploying a fork.
+The workflow reads ACR values from **variables**, even if bootstrap exported them as secrets. The workflow has development defaults; set both variables to your own registry when using a fork.
 
-Pull requests and feature branches run checks. A push to `master` runs checks and publishes both images to ACR, tagged with `latest` and the commit SHA.
+The pipeline's GitOps job writes updated image tags to the repository. Make sure the workflow token is allowed to write repository contents and that branch protection allows the automated commit. Pull requests and feature branches run checks; only a push to `master` publishes images to ACR and updates the dev image tags.
 
-### 5. Install ingress and Argo CD
+### 5. Run the build and publish workflow
 
-Terraform does not install the NGINX ingress controller. Install it after bootstrap:
+Push a commit to `master` to start `.github/workflows/ci.yml`:
+
+```bash
+git add .
+git commit -m "chore: configure Azure deployment"
+git push origin master
+```
+
+In **GitHub → Actions**, wait for the CI workflow to finish. It validates the applications and infrastructure, builds the frontend and backend images, publishes them to ACR, and updates `deploy/helm/values/dev.yaml` with the image SHAs. Argo CD will use those desired image tags.
+
+### 6. Connect kubectl to AKS
+
+Read `RESOURCE_GROUP` and `AKS_CLUSTER_NAME` from `bootstrap/.bootstrap-output.json`, then connect:
+
+```bash
+RESOURCE_GROUP=$(jq -r '.RESOURCE_GROUP' bootstrap/.bootstrap-output.json)
+AKS_CLUSTER_NAME=$(jq -r '.AKS_CLUSTER_NAME' bootstrap/.bootstrap-output.json)
+az aks get-credentials --resource-group "$RESOURCE_GROUP" --name "$AKS_CLUSTER_NAME" --overwrite-existing
+kubectl get nodes
+```
+
+You should see the AKS nodes in `Ready` state.
+
+### 7. Install NGINX Ingress and configure DNS
+
+Terraform creates the AKS environment but does not install the NGINX Ingress Controller. Install it:
 
 ```bash
 helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
 helm repo update
 helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
   --namespace ingress-nginx --create-namespace --wait
+kubectl get svc -n ingress-nginx
 ```
 
-After the first GitHub Actions run publishes the images, install Argo CD and apply the root Application:
+Copy the external IP from the ingress controller service. Create an **A record** for the hostname configured in `deploy/helm/values/dev.yaml` that points to this IP. If using a fork, set the hostname to a domain you control.
+
+### 8. Install TLS support
+
+The dev ingress requests a certificate from cert-manager using the `letsencrypt-prod` ClusterIssuer. Install cert-manager once in the cluster; see the [cert-manager Helm guide](https://cert-manager.io/docs/installation/helm/).
+
+```bash
+helm upgrade --install cert-manager oci://quay.io/jetstack/charts/cert-manager \
+  --version v1.21.3 --namespace cert-manager --create-namespace \
+  --set crds.enabled=true --wait
+```
+
+Create the ClusterIssuer, replacing the email with an address you monitor:
+
+```bash
+cat <<'EOF' | kubectl apply -f -
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    email: you@example.com
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-prod
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: nginx
+EOF
+```
+
+### 9. Install Argo CD and deploy the applications
+
+Install Argo CD and apply the repository's root Application:
 
 ```bash
 kubectl create namespace argocd
@@ -161,16 +267,29 @@ kubectl apply -n argocd \
   -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
 kubectl rollout status deployment/argocd-server -n argocd --timeout=5m
 kubectl apply -f deploy/argocd/root-app.yaml -n argocd
-kubectl get applications -n argocd
-kubectl get ingress -n frontend
-kubectl get svc -n ingress-nginx
 ```
 
-Wait until the Argo CD Applications show `Synced` and `Healthy`. Use the ingress address shown by Kubernetes to open the frontend. The ingress uses an Azure LoadBalancer, which can incur charges.
+The root Application discovers the child Applications for the backend, frontend, and shared services. Check their status:
 
-### 6. Install monitoring (optional)
+```bash
+kubectl get applications -n argocd
+kubectl get pods -A
+kubectl get ingress -A
+```
 
-Create a Grafana password Secret, then install the observability chart:
+Wait for the Applications to become `Synced` and `Healthy`. Check that the frontend ingress has an external IP and that cert-manager has created the TLS secret:
+
+```bash
+kubectl get svc -n ingress-nginx
+kubectl get certificate -A
+kubectl get secret eitoap-api-tls -n frontend
+```
+
+When those checks pass, open your configured HTTPS hostname.
+
+### 10. Install Prometheus and Grafana
+
+Monitoring is optional. Create a Grafana password Secret without placing the password in shell history, then install the chart:
 
 ```bash
 kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
@@ -186,44 +305,50 @@ helm upgrade --install observability deploy/helm/observability \
 kubectl get pods -n monitoring
 ```
 
-Open Grafana and Prometheus through port-forwarding. Run each command in a separate terminal:
+In separate terminals, forward the dashboards to your computer:
 
 ```bash
 kubectl port-forward -n monitoring svc/grafana 3000:80
 kubectl port-forward -n monitoring svc/prometheus 9090:9090
 ```
 
-Then open <http://localhost:3000> and <http://localhost:9090>.
+Open <http://localhost:3000> for Grafana and <http://localhost:9090> for Prometheus.
 
-### 7. Verify and clean up
+### 11. Verify the deployment
 
-Run the verification script to check Azure resources, Kubernetes connectivity, workload rollouts, and application readiness:
+Run the project verification script:
 
 ```bash
 bash bootstrap/verify.sh
 kubectl get applications -n argocd
+kubectl get pods -A
+kubectl get ingress -A
 ```
 
-When finished, start the cleanup helper:
+The script reports Azure resource, AKS connectivity, namespace, ingress, rollout, and application readiness checks. Resolve any failed check before treating the deployment as ready.
+
+### 12. Clean up Azure resources
+
+When you are finished, run the interactive cleanup helper:
 
 ```bash
 bash bootstrap/cleanup.sh
 ```
 
-The helper presents separate options for the development environment, Terraform state backend, Kubernetes workloads, or a full teardown. **Full teardown deletes Azure resources and Terraform state.** Select it only when you intend to remove the entire environment and its state history.
+It offers separate options for the development resources, Terraform state backend, Kubernetes workloads, or a full teardown. **A full teardown deletes the Azure resources and Terraform state.** Choose it only if you intend to remove the entire environment and its state history.
 
 ## Screenshots
 
 ### AI Ops Assistant
 
-The optional assistant provides read-only, natural-language access to Azure resource inventory, health, metrics, and logs.
+The optional assistant is a read-only diagnostic tool for Azure inventory, health, metrics, and logs. The public demo should not receive secrets or sensitive data.
 
-![AI Ops Assistant showing a read-only Azure diagnostics conversation](./docs/screenshots/ops-assistant.png)
+![AI Ops Assistant public demo](./docs/screenshots/ops-assistant.png)
 
-See the [AI Ops Assistant guide](./docs/ops-assistant.md) for setup and configuration.
+See the [AI Ops Assistant guide](./docs/ops-assistant.md) for its separate setup.
 
 <details>
-<summary>View application, deployment, monitoring, and CI screenshots</summary>
+<summary>View application, Argo CD, monitoring, and CI screenshots</summary>
 
 ### Application
 
@@ -256,12 +381,13 @@ See the [AI Ops Assistant guide](./docs/ops-assistant.md) for setup and configur
 ```text
 backend/                  FastAPI app, migrations, and tests
 frontend/                 React app
+ops-assistant-ui/         AI Ops Assistant public demo UI
 deploy/helm/              Frontend, backend, common, and monitoring charts
 deploy/argocd/            Argo CD applications
 infrastructure/terraform/ Azure infrastructure
 bootstrap/                Provisioning, verification, and cleanup scripts
-docs/architecture/        Architecture diagram
+docs/architecture/        Architecture diagrams
 docs/screenshots/         Project screenshots
 ```
 
-For monitoring details, see the [observability guide](./docs/phase-4-observability.md). This project is licensed under the [MIT License](./LICENSE).
+See the [bootstrap guide](./bootstrap/README.md), [observability guide](./docs/phase-4-observability.md), and [MIT License](./LICENSE).
