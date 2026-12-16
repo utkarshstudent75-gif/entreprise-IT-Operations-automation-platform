@@ -1,4 +1,4 @@
-<img width="2752" height="1536" alt="660055260-fd3a98fa-a0e3-4bc5-a468-998e77dc39dc" src="https://github.com/user-attachments/assets/87708ba4-8a15-4711-b502-7a298d200f3e" /># Enterprise IT Operations Automation Platform (EITOAP)
+
 
 ![Platform](https://img.shields.io/badge/Platform-IT%20Operations-4455aa?style=flat-square)
 ![Frontend](https://img.shields.io/badge/Frontend-React%20%2B%20TypeScript-149eca?style=flat-square&logo=react&logoColor=white)
@@ -12,7 +12,7 @@ A self-service IT operations portal for password resets, support tickets, softwa
 ## Architecture
 
 ![EITOAP architecture: application, Azure AKS, CI/CD, GitOps, and monitoring]
-[Uploading 660055260-fd3a98fa-a0e3-4bc5-a468-998e77dc39dc.png…]()
+<img width="2752" height="1536" alt="660055260-fd3a98fa-a0e3-4bc5-a468-998e77dc39dc" src="https://github.com/user-attachments/assets/87708ba4-8a15-4711-b502-7a298d200f3e" /># Enterprise IT Operations Automation Platform (EITOAP)
 
 
 ## How it works
